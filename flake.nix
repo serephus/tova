@@ -1,0 +1,757 @@
+{
+  description = "Tova: a minimalist Android TODO app built with Kotlin and Jetpack Compose";
+
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
+    flake-utils.url = "github:numtide/flake-utils";
+    nixit = {
+      url = "github:serephus/nixit";
+      inputs.nixpkgs.follows = "nixpkgs";
+      inputs.flake-utils.follows = "flake-utils";
+    };
+  };
+
+  outputs =
+    {
+      nixpkgs,
+      flake-utils,
+      nixit,
+      ...
+    }:
+    let
+      systems = [
+        "x86_64-linux"
+        "aarch64-linux"
+      ];
+    in
+    {
+      githubRepositories.tova = nixit.lib.githubRepository {
+        owner = "serephus";
+        name = "tova";
+
+        description = "Tova: a minimalist Android TODO app.";
+        homepage = "https://github.com/serephus/tova";
+        topics = [
+          "android"
+          "kotlin"
+          "jetpack-compose"
+          "gradle"
+          "todo"
+          "todo-list"
+          "productivity"
+          "everforest"
+        ];
+        visibility = "public";
+
+        features = {
+          wiki.enable = false;
+          issues.enable = true;
+          projects.enable = false;
+          discussions.enable = false;
+        };
+
+        is_template = false;
+        is_archived = false;
+
+        pull = {
+          merge.enable = true;
+          squash.enable = false;
+          rebase.enable = false;
+          auto_merge = true;
+          delete_branch_on_merge = true;
+          update_branch = true;
+        };
+
+        actions = {
+          enable = true;
+          policy = "all";
+          default_token_permissions = "read";
+          allow_pr_approval = false;
+        };
+
+        rulesets = {
+          default = {
+            enforcement = "active";
+            conditions.ref_name.include = [ "~DEFAULT_BRANCH" ];
+            rules = [
+              { type = "deletion"; }
+              { type = "non_fast_forward"; }
+            ];
+          };
+          pr = {
+            enforcement = "active";
+            bypass_actors = [
+              {
+                actor_id = 10562;
+                actor_type = "integration";
+                bypass_mode = "exempt";
+              }
+            ];
+            conditions.ref_name.include = [ "~DEFAULT_BRANCH" ];
+            rules = [
+              {
+                type = "required_status_checks";
+                parameters = {
+                  do_not_enforce_on_create = true;
+                  strict_required_status_checks_policy = true;
+                  required_status_checks = [
+                    { "context" = "build"; }
+                    { "context" = "Mergify Merge Protections"; integration_id = 10562; }
+                  ];
+                };
+              }
+            ];
+          };
+        };
+      };
+    }
+    // flake-utils.lib.eachSystem systems (
+      system:
+      let
+        pkgs = import nixpkgs {
+          inherit system;
+          config = {
+            allowUnfree = true;
+            android_sdk.accept_license = true;
+          };
+        };
+
+        lib = pkgs.lib;
+
+        jdk = pkgs.jdk21;
+        gradle = pkgs.gradle_8;
+
+        buildToolsVersion = "36.0.0";
+
+        appId = "dev.serephus.tova";
+        activity = "${appId}/.MainActivity";
+
+        # Gradle's APK outputs, relative to the project root.
+        debugApk = "app/build/outputs/apk/debug/app-debug.apk";
+        releaseApk = "app/build/outputs/apk/release/app-release.apk";
+
+        # Keep these in sync with gradle/libs.versions.toml.
+        androidComposition =
+          extra:
+          pkgs.androidenv.composeAndroidPackages (
+            {
+              platformVersions = [ "36" ];
+              buildToolsVersions = [ buildToolsVersion ];
+              includeCmake = false;
+              includeNDK = false;
+              includeSources = false;
+            }
+            // extra
+          );
+
+        sdk = androidComposition { };
+        emulatorSdk = androidComposition {
+          includeEmulator = true;
+          includeSystemImages = true;
+          systemImageTypes = [ "google_apis_playstore" ];
+          abiVersions = [ "x86_64" ];
+        };
+
+        androidHome = composition: "${composition.androidsdk}/libexec/android-sdk";
+
+        mkAndroidShell =
+          {
+            name,
+            composition,
+            extraPackages ? [ ],
+          }:
+          pkgs.mkShell {
+            inherit name;
+
+            packages = [
+              jdk
+              gradle
+              composition.androidsdk
+            ]
+            ++ extraPackages;
+
+            JAVA_HOME = jdk.home;
+            ANDROID_HOME = androidHome composition;
+            ANDROID_SDK_ROOT = androidHome composition;
+            # NixOS cannot run the generic-Linux aapt2 that AGP downloads from
+            # Maven, so point AGP at the SDK's patched copy instead.
+            GRADLE_OPTS = "-Dorg.gradle.project.android.aapt2FromMavenOverride=${androidHome composition}/build-tools/${buildToolsVersion}/aapt2";
+
+            shellHook = ''
+              export ANDROID_AVD_HOME="$PWD/.android/avd"
+              export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+            '';
+          };
+
+        # Shared setup for the app scripts: find the checkout, then point Gradle
+        # at the JDK and Android SDK from this flake.
+        projectPreamble = ''
+          # Walk up until we find the project (the directory with a Gradle
+          # build).
+          dir="$PWD"
+          while [ "$dir" != "/" ] && [ ! -f "$dir/settings.gradle.kts" ] && [ ! -f "$dir/settings.gradle" ]; do
+            dir="$(dirname "$dir")"
+          done
+          if [ "$dir" = "/" ]; then
+            echo "error: no Gradle project found above $PWD" >&2
+            exit 1
+          fi
+          cd "$dir"
+
+          export JAVA_HOME="${jdk.home}"
+          export ANDROID_HOME="${androidHome sdk}"
+          export ANDROID_SDK_ROOT="$ANDROID_HOME"
+          export GRADLE_OPTS="-Dorg.gradle.project.android.aapt2FromMavenOverride=${androidHome sdk}/build-tools/${buildToolsVersion}/aapt2"
+          export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/build-tools/${buildToolsVersion}:$PATH"
+        '';
+
+        # Gradle drives the actual Android build. Nixpkgs no longer ships
+        # buildGradleAndroidApplication, and a sandboxed Gradle build would need
+        # every Maven artifact vendored, so these apps run nixpkgs' Gradle.
+        # There is no wrapper: everything uses ${gradle}/bin/gradle, so no Gradle
+        # distribution is fetched from services.gradle.org at runtime.
+        mkGradleApp =
+          {
+            name,
+            task,
+            description ? "Run Gradle ${task}",
+          }:
+          {
+            type = "app";
+            program = "${
+              pkgs.writeShellApplication {
+                inherit name;
+                runtimeInputs = [
+                  jdk
+                  gradle
+                ];
+                text = ''
+                  ${projectPreamble}
+                  exec ${gradle}/bin/gradle --no-daemon ${task} "$@"
+                '';
+              }
+            }/bin/${name}";
+            meta.description = description;
+          };
+
+        # Build an APK and copy it into the current directory. An optional
+        # argument overrides the output path.
+        mkBuildApp =
+          {
+            name,
+            task,
+            apk,
+            defaultOutput,
+            description,
+          }:
+          {
+            type = "app";
+            program = "${
+              pkgs.writeShellApplication {
+                inherit name;
+                runtimeInputs = [
+                  jdk
+                  gradle
+                  pkgs.coreutils
+                ];
+                text = ''
+                  ${projectPreamble}
+
+                  out=''${1:-${defaultOutput}}
+
+                  ${gradle}/bin/gradle --no-daemon ${task}
+                  cp -f ${apk} "$out"
+                  chmod u+w "$out"
+                  echo "wrote $out ($(du -h "$out" | cut -f1))"
+                '';
+              }
+            }/bin/${name}";
+            meta.description = description;
+          };
+
+        # Build, install on the connected phone and launch it. Release builds
+        # are re-signed first, with a YubiKey (`--pkcs11`) or a local keystore.
+        mkInstallApp =
+          {
+            name,
+            task,
+            apk,
+            signed ? false,
+            description,
+          }:
+          {
+            type = "app";
+            program = "${
+              pkgs.writeShellApplication {
+                inherit name;
+                runtimeInputs = [
+                  jdk
+                  gradle
+                  sdk.androidsdk
+                  pkgs.coreutils
+                  pkgs.opensc
+                  pkgs.yubico-piv-tool
+                ];
+                text = ''
+                  ${projectPreamble}
+
+                  ${gradle}/bin/gradle --no-daemon ${task}
+
+                  tmp=$(mktemp --suffix=.apk)
+                  trap 'rm -f "$tmp"' EXIT
+                  cp -f ${apk} "$tmp"
+                  chmod u+w "$tmp"
+
+                  ${lib.optionalString signed ''
+                    # The Gradle APK is signed with the debug key, so re-sign
+                    # it with the key you pass: a YubiKey (`--pkcs11`), or the
+                    # local keystore by default.
+                    ${sign}/bin/tova-sign "$@" "$tmp"
+                  ''}
+
+                  devices=$(adb devices | awk 'NR > 1 && $2 == "device"' | wc -l)
+                  if [[ -z ''${ANDROID_SERIAL:-} && $devices -gt 1 ]]; then
+                    echo "more than one device is connected; pick one with ANDROID_SERIAL=<serial>" >&2
+                    adb devices >&2
+                    exit 1
+                  fi
+                  if ((devices == 0)); then
+                    echo "no device connected; plug in a phone and enable USB debugging" >&2
+                    adb devices >&2
+                    exit 1
+                  fi
+
+                  adb install -r "$tmp"
+                  adb shell am start -n ${activity}
+                  echo "${name} installed and launched"
+                '';
+              }
+            }/bin/${name}";
+            meta.description = description;
+          };
+
+        # Sign (or re-sign) an APK with the user's key: a local keystore, or a
+        # PKCS#11 token such as a YubiKey.
+        #
+        # The PIN is prompted for and passed to apksigner through the
+        # environment of that one process: it never appears in argv (`ps`) or
+        # shell history.
+        #
+        # Careful when editing the script below: it is a Nix indented string, so
+        # bash's `${...}` has to be written `''${...}`, otherwise Nix
+        # interpolates it at evaluation time.
+        sign = pkgs.writeShellScriptBin "tova-sign" ''
+          set -euo pipefail
+
+          export PATH=${
+            lib.makeBinPath [
+              sdk.androidsdk
+              jdk
+              pkgs.opensc
+              pkgs.coreutils
+              pkgs.gnused
+              pkgs.gnugrep
+            ]
+          }:${androidHome sdk}/build-tools/${buildToolsVersion}:$PATH
+
+          opensc_pkcs11=${pkgs.opensc}/lib/opensc-pkcs11.so
+          ykcs11=${pkgs.yubico-piv-tool}/lib/libykcs11.so
+
+          usage() {
+            cat <<'EOF'
+          usage: tova-sign [options] [APK]
+                 (default: ./app/build/outputs/apk/release/app-release.apk)
+
+          Signs (or re-signs) an APK in place.
+
+          Keystore (default)
+            APP_KEYSTORE           default: ~/.android/tova-release.keystore
+            APP_KEYSTORE_PASSWORD  default: tova
+          (the keystore is created on first use)
+
+          PKCS#11 token (YubiKey, Nitrokey, HSM): keep the key on the device
+            --pkcs11              sign with a token
+            --list                show the token, its keys and certificates
+            --alias NAME          key to use (default: auto-detected)
+            --slot N              slotListIndex, default 0
+            --lib PATH            PKCS#11 module: Yubico's libykcs11 by default,
+                                  OpenSC as a fallback
+          The PIN is asked for interactively (or read from stdin when piped).
+          APP_PKCS11_PIN can still be set for scripts, APP_PKCS11_LIB/SLOT/ALIAS
+          work as defaults for the options above.
+          EOF
+          }
+
+          token_hints() {
+            cat >&2 <<'EOF'
+
+          Things that usually go wrong:
+            * no token: is the YubiKey plugged in? On NixOS enable pcscd
+              (services.pcscd.enable = true) and check with `pcsc_scan`.
+            * wrong PIN: three failures block the PIN. Unblock with the PUK:
+              `ykman piv access unblock-pin`, then `ykman piv access change-pin`.
+            * no certificate on the token: create one in the signing slot 9c:
+              ykman piv keys generate --pin-policy once --algorithm RSA2048 \\
+                9c pubkey.pem
+              ykman piv certificates generate --subject "CN=... upload" 9c pubkey.pem
+            * a P-384/P-521 key cannot sign APKs; Android accepts RSA
+              2048/3072/4096 and EC P-256.
+            * touch policy "always": touch the key once per signature scheme.
+            * PIN policy "always" (CKA_ALWAYS_AUTHENTICATE): Java's PKCS#11
+              provider cannot re-enter the PIN for every signature, so it fails
+              with CKR_USER_NOT_LOGGED_IN. Check with `ykman piv keys info 9c`
+              and regenerate the signing key with --pin-policy once.
+            `tova-sign --list` shows what the token actually holds.
+          EOF
+          }
+
+          # Show the token, its certificates and their key algorithms.
+          list_token() {
+            local module=$1 info
+            if ! info=$(pkcs11-tool --module "$module" --list-slots 2>&1); then
+              echo "$info" >&2
+              token_hints
+              return 1
+            fi
+            echo "$info"
+            echo
+            echo "Certificates:"
+            pkcs11-tool --module "$module" --list-objects --type cert 2>/dev/null |
+              sed -n 's/^  label: */  - /p'
+            echo "Keys:"
+            pkcs11-tool --module "$module" --list-objects --type pubkey 2>/dev/null |
+              grep -E "^Public Key Object|^  label:" | sed 's/^/  /'
+          }
+
+          # Choose the certificate to sign with: --alias wins, then the PIV
+          # digital-signature slot, then a sole certificate, then ask.
+          pick_alias() {
+            local module=$1 cert choice
+            if [[ -n $alias ]]; then
+              printf '%s' "$alias"
+              return 0
+            fi
+            mapfile -t certs < <(
+              pkcs11-tool --module "$module" --list-objects --type cert 2>/dev/null |
+                sed -n 's/^  label: *//p'
+            )
+            ((''${#certs[@]})) || return 1
+            for cert in "''${certs[@]}"; do
+              case "$cert" in
+                *"Digital Signature"*)
+                  printf '%s' "$cert"
+                  return 0
+                  ;;
+              esac
+            done
+            if ((''${#certs[@]} == 1)); then
+              printf '%s' "''${certs[0]}"
+              return 0
+            fi
+            echo "several keys on the token:" >&2
+            local i
+            for i in "''${!certs[@]}"; do
+              echo "  $((i + 1))) ''${certs[i]}" >&2
+            done
+            read -r -p "Which one? " choice
+            printf '%s' "''${certs[choice - 1]:?invalid choice}"
+          }
+
+          # Read the PIN without echoing it, printing one '*' per keystroke.
+          read_pin() {
+            local pin="" char=""
+            if [[ -n ''${APP_PKCS11_PIN:-} ]]; then
+              printf '%s' "$APP_PKCS11_PIN"
+              return 0
+            fi
+            if [[ ! -t 0 ]]; then
+              # Piped, e.g. `pass show yubikey | tova-sign --pkcs11 app.apk`
+              IFS= read -r pin || true
+              printf '%s' "$pin"
+              return 0
+            fi
+            printf 'YubiKey PIN: ' >&2
+            while IFS= read -r -s -n1 char; do
+              case "$char" in
+                "")
+                  break # Enter
+                  ;;
+                $'\x7f' | $'\b') # Backspace
+                  if [[ -n $pin ]]; then
+                    pin=''${pin%?}
+                    printf '\b \b' >&2
+                  fi
+                  ;;
+                *)
+                  pin+=$char
+                  printf '*' >&2
+                  ;;
+              esac
+            done
+            printf '\n' >&2
+            printf '%s' "$pin"
+          }
+
+          apk=""
+          alias=""
+          slot=''${APP_PKCS11_SLOT:-0}
+          module=''${APP_PKCS11_LIB:-}
+          use_token=0
+          list_only=0
+
+          while (($#)); do
+            case "$1" in
+              --pkcs11) use_token=1 ;;
+              --list) list_only=1; use_token=1 ;;
+              --alias) use_token=1; alias=''${2:?--alias needs a value}; shift ;;
+              --slot) use_token=1; slot=''${2:?--slot needs a value}; shift ;;
+              --lib) use_token=1; module=''${2:?--lib needs a value}; shift ;;
+              -h | --help) usage; exit 0 ;;
+              -*) echo "unknown option: $1" >&2; usage >&2; exit 2 ;;
+              *) apk=$1 ;;
+            esac
+            shift
+          done
+
+          # Older behaviour: the environment selects the token as well.
+          if [[ -n ''${APP_PKCS11_LIB:-} || -n ''${APP_PKCS11_PIN:-} ]]; then
+            use_token=1
+          fi
+          [[ -n ''${APP_PKCS11_ALIAS:-} ]] && alias=$APP_PKCS11_ALIAS
+          requested_alias=$alias
+
+          if ((list_only)); then
+            # Show the first module that actually sees a token.
+            for candidate in "''${module:-$ykcs11}" "$ykcs11" "$opensc_pkcs11"; do
+              [[ -f $candidate ]] || continue
+              if pkcs11-tool --module "$candidate" --list-slots 2>/dev/null |
+                grep -q "token label"; then
+                list_token "$candidate"
+                exit $?
+              fi
+            done
+            echo "no PKCS#11 token found (is the YubiKey plugged in?)" >&2
+            token_hints
+            exit 1
+          fi
+
+          apk=''${apk:-./app/build/outputs/apk/release/app-release.apk}
+          [[ -f $apk ]] || { echo "no such APK: $apk" >&2; exit 1; }
+
+          if ((use_token)); then
+            # Yubico's own module is the one that keeps the PIV login alive
+            # between the KeyStore lookup and the signature; OpenSC is used as a
+            # fallback (and is what other tokens need). --lib picks only one.
+            if [[ -n $module ]]; then
+              modules=("$module")
+            else
+              modules=("$ykcs11" "$opensc_pkcs11")
+            fi
+
+            pin=""
+            signed=0
+            for module in "''${modules[@]}"; do
+              [[ -f $module ]] || {
+                echo "PKCS#11 module not found: $module" >&2
+                continue
+              }
+              if ! info=$(pkcs11-tool --module "$module" --list-slots 2>&1) ||
+                ! grep -q "token label" <<<"$info"; then
+                echo "no token via ''${module##*/}" >&2
+                continue
+              fi
+
+              label=$(sed -n 's/.*token label *: *//p' <<<"$info" | head -1)
+              serial=$(sed -n 's/.*serial num *: *//p' <<<"$info" | head -1)
+              echo "token: $label ($serial) via ''${module##*/}"
+
+              alias=$requested_alias
+              if ! alias=$(pick_alias "$module"); then
+                echo "no certificate on the token" >&2
+                token_hints
+                exit 1
+              fi
+              echo "key:   $alias"
+
+              config=$(mktemp)
+              trap 'rm -f "$config"; unset APP_PKCS11_PIN' EXIT
+              {
+                echo "name=tova-token"
+                echo "library=$module"
+                echo "slotListIndex=$slot"
+              } >"$config"
+
+              # apksigner instantiates SunPKCS11 through reflection, and the
+              # JDK does not export that package to the unnamed module. Only the
+              # launcher's JDK_JAVA_OPTIONS accepts module options (not
+              # JAVA_TOOL_OPTIONS).
+              export JDK_JAVA_OPTIONS="''${JDK_JAVA_OPTIONS:-} --add-exports jdk.crypto.cryptoki/sun.security.pkcs11=ALL-UNNAMED"
+
+              if [[ -z ''${pin:-} ]]; then
+                pin=$(read_pin)
+                if [[ -z ''${pin:-} ]]; then
+                  echo "empty PIN" >&2
+                  exit 1
+                fi
+                # The PIN goes through the environment of this one command, not
+                # argv, and stays around for a retry with the other module.
+                export APP_PKCS11_PIN=$pin
+                unset pin
+              fi
+
+              echo "signing $apk (touch the key if it blinks)"
+              # `--provider-class` installs SunPKCS11 in the JCA: without it the
+              # KeyStore hands out a key that no provider can sign with
+              # ("No installed provider supports this key").
+              if output=$(apksigner sign \
+                --ks NONE \
+                --ks-type PKCS11 \
+                --provider-class sun.security.pkcs11.SunPKCS11 \
+                --provider-arg "$config" \
+                --ks-key-alias "$alias" \
+                --ks-pass env:APP_PKCS11_PIN \
+                --key-pass env:APP_PKCS11_PIN \
+                "$apk" 2>&1); then
+                grep -v '^NOTE: Picked up JDK_JAVA_OPTIONS' <<<"$output" >&2 || true
+                signed=1
+                break
+              fi
+
+              grep -v '^NOTE: Picked up JDK_JAVA_OPTIONS' <<<"$output" >&2 || true
+              # Never retry a rejected PIN: three failures block the card.
+              if grep -qE 'FailedLoginException|CKR_PIN_INCORRECT|CKR_PIN_LOCKED' <<<"$output"; then
+                token_hints
+                exit 1
+              fi
+              if grep -q 'CKR_USER_NOT_LOGGED_IN' <<<"$output"; then
+                cat >&2 <<'EOF'
+          the token logged out between loading the key and signing it. Java's
+          PKCS#11 provider cannot re-enter the PIN for every signature, which a
+          key with PIN policy "always" demands (CKA_ALWAYS_AUTHENTICATE).
+          `ykman piv keys info 9c` shows it; if it says "PIN required for use:
+          ALWAYS", regenerate the signing key with --pin-policy once.
+          EOF
+              fi
+              echo "''${module##*/} could not sign with this token; trying the next PKCS#11 module" >&2
+            done
+
+            if ((signed == 0)); then
+              echo "could not sign with any PKCS#11 module" >&2
+              token_hints
+              exit 1
+            fi
+          else
+            keystore=''${APP_KEYSTORE:-$HOME/.android/tova-release.keystore}
+            password=''${APP_KEYSTORE_PASSWORD:-tova}
+
+            if [[ ! -f $keystore ]]; then
+              echo "creating keystore $keystore"
+              mkdir -p "$(dirname "$keystore")"
+              keytool -genkeypair -noprompt \
+                -keystore "$keystore" \
+                -storepass "$password" -keypass "$password" \
+                -alias tova -keyalg RSA -keysize 2048 -validity 10000 \
+                -dname "CN=Tova, O=Tova, C=US"
+            fi
+
+            apksigner sign \
+              --ks "$keystore" \
+              --ks-pass "pass:$password" \
+              --key-pass "pass:$password" \
+              "$apk"
+          fi
+
+          apksigner verify --print-certs "$apk" | head -n 3
+        '';
+
+        apps' =
+          let
+            build-debug = mkBuildApp {
+              name = "build-debug";
+              task = "assembleDebug";
+              apk = debugApk;
+              defaultOutput = "tova-debug.apk";
+              description = "Build the debug APK and copy it to ./tova-debug.apk";
+            };
+            build-release = mkBuildApp {
+              name = "build-release";
+              task = "assembleRelease";
+              apk = releaseApk;
+              defaultOutput = "tova-release.apk";
+              description = "Build the release APK and copy it to ./tova-release.apk";
+            };
+            install-debug = mkInstallApp {
+              name = "install-debug";
+              task = "assembleDebug";
+              apk = debugApk;
+              description = "Build the debug APK and install it on the connected phone";
+            };
+            install-release = mkInstallApp {
+              name = "install-release";
+              task = "assembleRelease";
+              apk = releaseApk;
+              signed = true;
+              description = "Build the release APK, sign it (YubiKey with --pkcs11), install it and launch it";
+            };
+          in
+          {
+            inherit
+              build-debug
+              build-release
+              install-debug
+              install-release
+              ;
+
+            # Aliases: the old `apk-*` names now copy the APK out as well.
+            apk-debug = build-debug;
+            apk-release = build-release;
+            apk = build-debug;
+            release = build-release;
+            install = install-debug;
+
+            sign = {
+              type = "app";
+              program = "${sign}/bin/tova-sign";
+              meta.description = "Sign an APK with your keystore or a PKCS#11 token (YubiKey)";
+            };
+
+            lint = mkGradleApp {
+              name = "lint";
+              task = "lintDebug";
+            };
+            test = mkGradleApp {
+              name = "test";
+              task = "testDebugUnitTest";
+            };
+            clean = mkGradleApp {
+              name = "clean";
+              task = "clean";
+            };
+          };
+      in
+      {
+        apps = apps' // {
+          # Debug is the everyday build, release is what gets shipped.
+          default = apps'.build-debug;
+        };
+
+        devShells = {
+          default = mkAndroidShell {
+            name = "tova";
+            composition = sdk;
+            extraPackages = [
+              pkgs.opensc
+              pkgs.yubico-piv-tool
+              pkgs.pcsc-tools
+            ];
+          };
+        }
+        // lib.optionalAttrs pkgs.stdenv.hostPlatform.isx86_64 {
+          emulator = mkAndroidShell {
+            name = "tova-emulator";
+            composition = emulatorSdk;
+          };
+        };
+      }
+    );
+}

@@ -1,0 +1,126 @@
+package dev.serephus.tova.ui
+
+import dev.serephus.tova.model.DropTarget
+import dev.serephus.tova.model.Item
+import dev.serephus.tova.model.findItem
+import dev.serephus.tova.model.taskProgress
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class TodoStateTest {
+
+    @Test
+    fun addToSelectedTask_promotesItToAGroup() {
+        val state = TodoState(
+            initialItems = listOf(Item.Task("task", "Groceries")),
+        )
+
+        state.select("task")
+        val childId = state.addTask("Milk")
+
+        val group = state.items.single() as Item.Group
+        assertEquals("task", group.id)
+        assertEquals("Groceries", group.title)
+        assertEquals(listOf(childId), group.children.map { it.id })
+        assertEquals("task", state.selectedId)
+        assertTrue(state.isExpanded("task"))
+    }
+
+    @Test
+    fun addToSelectedGroup_prependsNewestChildAndExpands() {
+        val state = TodoState(
+            initialItems = listOf(Item.Group("group", "Groceries")),
+        )
+
+        state.select("group")
+        val firstId = state.addTask("Milk")
+        val secondId = state.addTask("Bread")
+
+        val group = state.items.single() as Item.Group
+        assertEquals(listOf(secondId, firstId), group.children.map { it.id })
+        assertTrue(state.isExpanded("group"))
+        assertEquals("group", state.selectedId)
+    }
+
+    @Test
+    fun addWithoutSelection_createsTopLevelTask() {
+        val state = TodoState(
+            initialItems = listOf(Item.Task("existing", "Existing")),
+        )
+
+        val id = state.addTask("New")
+
+        assertEquals(listOf("existing", id), state.items.map { it.id })
+        assertNull(state.selectedId)
+    }
+
+    @Test
+    fun batchSetDone_cascadesThroughGroupsAndExitsSectionMode() {
+        val state = TodoState(
+            initialItems = listOf(
+                Item.Group(
+                    id = "group",
+                    title = "Group",
+                    children = listOf(
+                        Item.Task("a", "A"),
+                        Item.Group(
+                            id = "nested",
+                            title = "Nested",
+                            children = listOf(Item.Task("b", "B")),
+                        ),
+                    ),
+                ),
+            ),
+        )
+
+        state.enterSectionMode("group")
+        state.batchSetDone(true)
+
+        val progress = state.items.taskProgress()
+        assertEquals(2, progress.done)
+        assertEquals(2, progress.total)
+        assertFalse(state.sectionMode)
+        assertTrue(state.sectionSelection.isEmpty())
+    }
+
+    @Test
+    fun deleteItem_keepsAnEmptiedGroupAndClearsSelection() {
+        val state = TodoState(
+            initialItems = listOf(
+                Item.Group(
+                    id = "group",
+                    title = "Group",
+                    children = listOf(Item.Task("task", "Task")),
+                ),
+            ),
+        )
+
+        state.select("task")
+        state.deleteItems(setOf("task"))
+
+        assertNull(state.items.findItem("task"))
+        assertNull(state.selectedId)
+        assertTrue((state.items.findItem("group") as Item.Group).children.isEmpty())
+    }
+
+    @Test
+    fun moveItem_reparentsAndKeepsSectionMode() {
+        val state = TodoState(
+            initialItems = listOf(
+                Item.Group("group", "Group"),
+                Item.Task("task", "Task"),
+            ),
+        )
+
+        state.enterSectionMode("task")
+        state.moveItem("task", DropTarget.Into("group"))
+
+        assertEquals(listOf("group"), state.items.map { it.id })
+        val group = state.items.single() as Item.Group
+        assertEquals(listOf("task"), group.children.map { it.id })
+        assertTrue(state.sectionMode)
+        assertEquals(setOf("task"), state.sectionSelection)    }
+}

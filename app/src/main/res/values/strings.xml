@@ -1,0 +1,51 @@
+<resources>
+    <string name="app_name">Tova</string>
+    <string name="app_title">Tova</string>
+
+    <string name="add_task">Add a task</string>
+    <string name="add_task_action">Add task</string>
+    <string name="adding_to">Adding to “%1$s”</string>
+    <string name="making_group">“%1$s” will become a group</string>
+    <string name="clear_selection">Clear selection</string>
+
+    <string name="empty_title">All clear</string>
+    <string name="empty_message">Add your first task below.</string>
+
+    <plurals name="selected_count">
+        <item quantity="one">%1$d selected</item>
+        <item quantity="other">%1$d selected</item>
+    </plurals>
+    <string name="select_items">Select items</string>
+
+    <string name="rename">Rename</string>
+    <string name="save">Save</string>
+    <string name="cancel">Cancel</string>
+    <string name="delete">Delete</string>
+    <string name="delete_selection_title">Delete selection?</string>
+    <plurals name="delete_selection_message">
+        <item quantity="one">This item will be permanently deleted, including everything inside it.</item>
+        <item quantity="other">The selected items will be permanently deleted, including everything inside selected groups.</item>
+    </plurals>
+
+    <string name="complete">Complete</string>
+    <string name="mark_todo">To do</string>
+    <string name="exit_selection_mode">Exit selection mode</string>
+    <string name="move_item">Move item</string>
+
+    <string name="expand_group">Expand group</string>
+    <string name="collapse_group">Collapse group</string>
+    <string name="group">Group</string>
+    <string name="empty_group">Empty</string>
+    <string name="task_done">Completed</string>
+    <string name="task_open">Not completed</string>
+
+    <string name="more_options">More options</string>
+    <string name="settings">Settings</string>
+    <string name="about">About</string>
+    <string name="license">License</string>
+    <string name="ok">OK</string>
+    <string name="settings_message">Settings are not implemented yet.</string>
+    <string name="about_message">Tova is a minimalist to-do app built with Jetpack Compose and the Everforest palette.</string>
+    <string name="license_message">Tova is released under the GLWT (Good Luck With That) Public License.</string>
+    <string name="version_label">Version %1$s (%2$d)</string>
+</resources>
