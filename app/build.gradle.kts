@@ -3,7 +3,6 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
     alias(libs.plugins.android.application)
-    alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
 }
 
@@ -24,13 +23,14 @@ val keystoreProperties = Properties().apply {
 
 android {
     namespace = "dev.serephus.tova"
-    compileSdk = 36
-    buildToolsVersion = "36.0.0"
+    compileSdk = 37
+    compileSdkMinor = 1
+    buildToolsVersion = "37.0.0"
 
     defaultConfig {
         applicationId = "dev.serephus.tova"
         minSdk = 26
-        targetSdk = 36
+        targetSdk = 37
         versionCode = 4
         versionName = "1.1.2"
     }

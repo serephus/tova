@@ -41,18 +41,23 @@ requirement is Nix with flakes enabled.
 | Component | Version |
 | --- | --- |
 | JDK | 21 |
-| Gradle | 8.14.4 (nixpkgs `gradle_8`) |
-| Android Gradle Plugin | 8.13.2 |
-| Kotlin | 2.2.21 |
-| compileSdk / targetSdk | 36 |
+| Gradle | 9.9.3 (nixpkgs `gradle_9`) |
+| Android Gradle Plugin | 9.5.3 |
+| Kotlin | 2.5.0 |
+| compileSdk / targetSdk | 37.1 / 37 |
 | minSdk | 26 |
-| Compose BOM | 2025.12.01 |
+| Compose BOM | 2026.12.00 |
 
 There is no Gradle wrapper. Everything runs the Gradle from this flake, so nothing
 is downloaded from `services.gradle.org`. Keep `platformVersions` /
 `buildToolsVersions` in `flake.nix`, `gradle/libs.versions.toml` and
 `app/build.gradle.kts` (`compileSdk`, `buildToolsVersion`) in sync when bumping
 any of these.
+
+AGP 9 provides Kotlin support built in, so the `org.jetbrains.kotlin.android`
+plugin is not applied. The Kotlin Gradle plugin is pinned in the root
+`build.gradle.kts` buildscript; keep it in sync with `kotlin` in
+`gradle/libs.versions.toml`.
 
 ## Common commands
 
