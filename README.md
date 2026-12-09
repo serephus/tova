@@ -15,6 +15,8 @@ selection, and drag-and-drop moves between groups.
 - `+` adds a task. With nothing selected it goes to the top level; with a group
   selected it goes inside that group; with a task selected, that task becomes a
   group and the new task is added inside it.
+- A selected task also has an explicit convert-to-group action in the top
+  toolbar, which turns it into an empty group without adding anything.
 - The chip above the composer shows the current add target; its `×` clears the
   selection.
 - Swipe a task right to complete it, or left to mark it to do. A group completes
@@ -26,9 +28,10 @@ selection, and drag-and-drop moves between groups.
 - In selection mode, drag a row by its six-dot handle: drop before/after a row to
   reorder at that level, or drop on a group's middle to move the item inside it.
   This also handles moving items into, between, and out of groups.
-- A single selected row in normal mode exposes rename and delete in the top
-  toolbar. The overflow menu always available there has placeholder Settings,
-  About, and License entries.
+- A single selected row in normal mode exposes convert, rename and delete in the
+  top toolbar. Renaming reuses the composer: its `+` becomes a check button, and
+  `×` above it cancels the edit. The overflow menu always available there has
+  placeholder Settings, About, and License entries.
 - Empty groups are kept so they can be filled again.
 - Tasks and groups are persisted locally as a JSON tree in shared preferences;
   data from the old nested-task format is migrated on first launch.

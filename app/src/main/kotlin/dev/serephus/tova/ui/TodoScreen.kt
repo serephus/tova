@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -49,7 +50,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
@@ -78,6 +78,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -131,7 +132,7 @@ fun TodoApp() {
 fun TodoScreen(state: TodoState) {
     var draft by rememberSaveable { mutableStateOf("") }
     var pendingScrollId by rememberSaveable { mutableStateOf<String?>(null) }
-    var renaming by remember { mutableStateOf<Item?>(null) }
+    var renamingId by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingDelete by remember { mutableStateOf<Set<String>?>(null) }
     var drag by remember { mutableStateOf<DragUiState?>(null) }
     var infoDialog by remember { mutableStateOf<InfoDialog?>(null) }
@@ -143,14 +144,35 @@ fun TodoScreen(state: TodoState) {
     val listState = rememberLazyListState()
     val rowBounds = remember { mutableMapOf<String, Rect>() }
     val focusManager = LocalFocusManager.current
+    val composerFocus = remember { FocusRequester() }
     val haptics = LocalHapticFeedback.current
     val selectedItem = state.selectedItem
+    val renamingItem = renamingId?.let { state.items.findItem(it) }
     val colors = MaterialTheme.colorScheme
     val headerColor = LocalTovaColors.current.headerBackground
     val rowSurface = if (state.sectionMode) {
         colors.surfaceContainerHigh
     } else {
         colors.surfaceContainer
+    }
+
+    val cancelRename: () -> Unit = {
+        renamingId = null
+        draft = ""
+        focusManager.clearFocus()
+    }
+
+    LaunchedEffect(renamingId) {
+        if (renamingId != null) {
+            composerFocus.requestFocus()
+        }
+    }
+
+    LaunchedEffect(renamingId, state.items) {
+        val id = renamingId ?: return@LaunchedEffect
+        if (state.items.findItem(id) == null) {
+            cancelRename()
+        }
     }
 
     LaunchedEffect(pendingScrollId, visible) {
@@ -162,12 +184,12 @@ fun TodoScreen(state: TodoState) {
         }
     }
 
-    BackHandler(enabled = state.sectionMode || state.selectedId != null) {
+    BackHandler(enabled = state.sectionMode || state.selectedId != null || renamingId != null) {
         drag = null
-        if (state.sectionMode) {
-            state.exitSectionMode()
-        } else {
-            state.clearSelection()
+        when {
+            renamingId != null -> cancelRename()
+            state.sectionMode -> state.exitSectionMode()
+            else -> state.clearSelection()
         }
     }
 
@@ -285,10 +307,20 @@ fun TodoScreen(state: TodoState) {
                     )
                 } else {
                     if (selectedItem != null) {
+                        if (selectedItem is Item.Task) {
+                            TopBarPainterAction(
+                                painter = painterResource(R.drawable.ic_folder),
+                                contentDescription = stringResource(R.string.convert_to_group),
+                                onClick = { state.convertToGroup(selectedItem.id) },
+                            )
+                        }
                         TopBarAction(
                             icon = Icons.Default.Edit,
                             contentDescription = stringResource(R.string.rename),
-                            onClick = { renaming = selectedItem },
+                            onClick = {
+                                renamingId = selectedItem.id
+                                draft = selectedItem.title
+                            },
                         )
                         TopBarAction(
                             icon = Icons.Default.Delete,
@@ -349,6 +381,9 @@ fun TodoScreen(state: TodoState) {
                             dragging = drag?.itemId == item.id,
                             dropTarget = drag?.target,
                             onTap = {
+                                if (renamingId != null) {
+                                    cancelRename()
+                                }
                                 if (state.sectionMode) {
                                     state.toggleSectionSelection(item.id)
                                 } else {
@@ -360,6 +395,7 @@ fun TodoScreen(state: TodoState) {
                             },
                             onLongPress = {
                                 if (!state.sectionMode) {
+                                    cancelRename()
                                     focusManager.clearFocus()
                                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                     state.enterSectionMode(item.id)
@@ -396,7 +432,13 @@ fun TodoScreen(state: TodoState) {
                         .imePadding(),
                 ) {
                     Column {
-                        if (draft.isNotBlank()) {
+                        val editingItem = renamingItem
+                        if (editingItem != null) {
+                            RenameChip(
+                                title = editingItem.title,
+                                onCancel = cancelRename,
+                            )
+                        } else if (draft.isNotBlank()) {
                             selectedItem?.let { item ->
                                 AddTargetChip(
                                     item = item,
@@ -406,9 +448,17 @@ fun TodoScreen(state: TodoState) {
                         }
                         AddTaskBar(
                             value = draft,
+                            editing = editingItem != null,
+                            focusRequester = composerFocus,
                             onValueChange = { draft = it },
                             onSubmit = {
-                                if (draft.isNotBlank()) {
+                                val editId = renamingId
+                                if (editId != null) {
+                                    if (draft.isNotBlank()) {
+                                        state.rename(editId, draft)
+                                        cancelRename()
+                                    }
+                                } else if (draft.isNotBlank()) {
                                     state.addTask(draft)?.let { id ->
                                         pendingScrollId = id
                                         draft = ""
@@ -422,22 +472,14 @@ fun TodoScreen(state: TodoState) {
         }
     }
 
-    renaming?.let { item ->
-        RenameDialog(
-            item = item,
-            onDismiss = { renaming = null },
-            onConfirm = { title ->
-                state.rename(item.id, title)
-                renaming = null
-            },
-        )
-    }
-
     pendingDelete?.let { ids ->
         DeleteDialog(
             count = ids.size,
             onDismiss = { pendingDelete = null },
             onConfirm = {
+                if (renamingId != null) {
+                    cancelRename()
+                }
                 state.deleteItems(ids)
                 pendingDelete = null
             },
@@ -535,18 +577,48 @@ private fun TopBarAction(
     tint: Color? = null,
     onClick: () -> Unit,
 ) {
+    TopBarActionContent(enabled, tint, onClick) { color ->
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            modifier = Modifier.size(21.dp),
+            tint = color,
+        )
+    }
+}
+
+@Composable
+private fun TopBarPainterAction(
+    painter: Painter,
+    contentDescription: String,
+    enabled: Boolean = true,
+    tint: Color? = null,
+    onClick: () -> Unit,
+) {
+    TopBarActionContent(enabled, tint, onClick) { color ->
+        Icon(
+            painter = painter,
+            contentDescription = contentDescription,
+            modifier = Modifier.size(21.dp),
+            tint = color,
+        )
+    }
+}
+
+@Composable
+private fun TopBarActionContent(
+    enabled: Boolean,
+    tint: Color?,
+    onClick: () -> Unit,
+    icon: @Composable (Color) -> Unit,
+) {
     val color = tint ?: MaterialTheme.colorScheme.onSurfaceVariant
     IconButton(
         onClick = onClick,
         enabled = enabled,
         modifier = Modifier.size(40.dp),
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = contentDescription,
-            modifier = Modifier.size(21.dp),
-            tint = if (enabled) color else color.copy(alpha = 0.35f),
-        )
+        icon(if (enabled) color else color.copy(alpha = 0.35f))
     }
 }
 
@@ -792,36 +864,36 @@ private fun RowContent(
         if (group != null) {
             val progress = groupProgress!!
             Text(
-                text = if (progress.total == 0) {
-                    stringResource(R.string.empty_group)
-                } else {
-                    "${progress.done}/${progress.total}"
-                },
+                text = "${progress.done}/${progress.total}",
                 modifier = Modifier.padding(start = 4.dp, end = 2.dp),
                 style = MaterialTheme.typography.bodySmall,
                 color = if (isDone) colors.primary else colors.onSurfaceVariant,
             )
-            if (group.children.isNotEmpty()) {
-                val rotation by animateFloatAsState(
-                    targetValue = if (expanded) 0f else -90f,
-                    animationSpec = tween(durationMillis = 180),
-                    label = "chevron",
-                )
-                IconButton(
-                    onClick = onToggleFold,
-                    modifier = Modifier.size(30.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.KeyboardArrowDown,
-                        contentDescription = stringResource(
+            val expandable = group.children.isNotEmpty()
+            val rotation by animateFloatAsState(
+                targetValue = if (expandable && expanded) 0f else -90f,
+                animationSpec = tween(durationMillis = 180),
+                label = "chevron",
+            )
+            IconButton(
+                onClick = onToggleFold,
+                enabled = expandable,
+                modifier = Modifier.size(30.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.KeyboardArrowDown,
+                    contentDescription = if (expandable) {
+                        stringResource(
                             if (expanded) R.string.collapse_group else R.string.expand_group,
-                        ),
-                        modifier = Modifier
-                            .size(18.dp)
-                            .rotate(rotation),
-                        tint = colors.onSurfaceVariant.copy(alpha = 0.7f),
-                    )
-                }
+                        )
+                    } else {
+                        null
+                    },
+                    modifier = Modifier
+                        .size(18.dp)
+                        .rotate(rotation),
+                    tint = colors.onSurfaceVariant.copy(alpha = 0.7f),
+                )
             }
         }
 
@@ -842,7 +914,9 @@ private fun GroupIcon(done: Boolean) {
     Icon(
         painter = painterResource(R.drawable.ic_folder),
         contentDescription = stringResource(R.string.group),
-        modifier = Modifier.size(20.dp),
+        modifier = Modifier
+            .offset(x = 2.dp)
+            .size(20.dp),
         tint = if (done) {
             MaterialTheme.colorScheme.primary
         } else {
@@ -1061,13 +1135,67 @@ private fun AddTargetChip(
 }
 
 @Composable
+private fun RenameChip(
+    title: String,
+    onCancel: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 16.dp, end = 16.dp, top = 8.dp),
+        shape = RoundedCornerShape(12.dp),
+        color = colors.surfaceContainerHigh,
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 12.dp, end = 2.dp, top = 2.dp, bottom = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = Icons.Default.Edit,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+                tint = colors.primary,
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = stringResource(R.string.renaming, title),
+                modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.labelLarge,
+                color = colors.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            IconButton(
+                onClick = onCancel,
+                modifier = Modifier.size(30.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = stringResource(R.string.cancel),
+                    modifier = Modifier.size(16.dp),
+                    tint = colors.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun AddTaskBar(
     value: String,
+    editing: Boolean,
+    focusRequester: FocusRequester,
     onValueChange: (String) -> Unit,
     onSubmit: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val enabled = value.isNotBlank()
+    val placeholder = stringResource(if (editing) R.string.rename else R.string.add_task)
+    val actionIcon = if (editing) Icons.Default.Check else Icons.Default.Add
+    val actionDescription = stringResource(
+        if (editing) R.string.rename else R.string.add_task_action,
+    )
 
     Surface(
         modifier = Modifier
@@ -1085,7 +1213,8 @@ private fun AddTaskBar(
                 onValueChange = onValueChange,
                 modifier = Modifier
                     .weight(1f)
-                    .padding(vertical = 10.dp),
+                    .padding(vertical = 10.dp)
+                    .focusRequester(focusRequester),
                 textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface),
                 cursorBrush = SolidColor(colors.primary),
                 singleLine = true,
@@ -1095,7 +1224,7 @@ private fun AddTaskBar(
                     Box(contentAlignment = Alignment.CenterStart) {
                         if (value.isEmpty()) {
                             Text(
-                                text = stringResource(R.string.add_task),
+                                text = placeholder,
                                 style = MaterialTheme.typography.bodyLarge,
                                 color = colors.onSurfaceVariant.copy(alpha = 0.7f),
                             )
@@ -1118,8 +1247,8 @@ private fun AddTaskBar(
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    imageVector = Icons.Default.Add,
-                    contentDescription = stringResource(R.string.add_task_action),
+                    imageVector = actionIcon,
+                    contentDescription = actionDescription,
                     modifier = Modifier.size(20.dp),
                     tint = if (enabled) colors.onPrimary else colors.onSurfaceVariant,
                 )
@@ -1164,59 +1293,6 @@ private fun EmptyState(modifier: Modifier = Modifier) {
             style = MaterialTheme.typography.bodyMedium,
             color = colors.onSurfaceVariant,
         )
-    }
-}
-
-@Composable
-private fun RenameDialog(
-    item: Item,
-    onDismiss: () -> Unit,
-    onConfirm: (String) -> Unit,
-) {
-    var text by remember(item.id) { mutableStateOf(item.title) }
-    val focusRequester = remember { FocusRequester() }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-        title = {
-            Text(
-                text = stringResource(R.string.rename),
-                style = MaterialTheme.typography.titleMedium,
-            )
-        },
-        text = {
-            OutlinedTextField(
-                value = text,
-                onValueChange = { text = it },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .focusRequester(focusRequester),
-                textStyle = MaterialTheme.typography.bodyLarge,
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(
-                    onDone = { if (text.isNotBlank()) onConfirm(text.trim()) },
-                ),
-            )
-        },
-        confirmButton = {
-            TextButton(
-                onClick = { if (text.isNotBlank()) onConfirm(text.trim()) },
-                enabled = text.isNotBlank(),
-            ) {
-                Text(stringResource(R.string.save))
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.cancel))
-            }
-        },
-    )
-
-    LaunchedEffect(Unit) {
-        focusRequester.requestFocus()
     }
 }
 
