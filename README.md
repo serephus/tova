@@ -68,6 +68,7 @@ Inside `nix develop`:
 
 ```console
 gradle assembleDebug         # build the debug APK
+gradle bundleRelease         # build the release AAB (for Google Play)
 gradle installDebug          # install on a connected device/emulator
 gradle lintDebug
 gradle testDebugUnitTest
@@ -79,6 +80,7 @@ subdirectory):
 ```console
 nix run .#build-debug                # assembleDebug, copy to ./tova-debug.apk
 nix run .#build-release              # assembleRelease, copy to ./tova-release.apk
+nix run .#build-bundle               # bundleRelease, copy to ./tova-release.aab
 nix run .#install-debug              # build, install, launch on the connected phone
 nix run .#install-release            # build, re-sign, install, launch (see Signing)
 nix run .#install-release -- --pkcs11  # ... re-signed with a YubiKey
@@ -91,8 +93,35 @@ nix run .#clean
 The build apps take an optional output path, e.g.
 `nix run .#build-release -- /tmp/tova.apk`. `.#apk-debug` and `.#apk` are
 aliases for `build-debug` (the default app, so `nix run .` does too),
-`.#apk-release` and `.#release` alias `build-release`, and `.#install` aliases
-`install-debug`.
+`.#apk-release` and `.#release` alias `build-release`, `.#bundle` aliases
+`build-bundle`, and `.#install` aliases `install-debug`.
+
+## App bundle (AAB)
+
+Google Play takes an Android App Bundle (`.aab`) instead of an APK, and lets
+Play generate split APKs per device:
+
+```console
+nix run .#build-bundle               # bundleRelease, copy to ./tova-release.aab
+```
+
+The raw output is `app/build/outputs/bundle/release/app-release.aab`. The AAB is
+signed by Gradle with the `release` signing config when `keystore.properties`
+exists, otherwise with the debug key (see [Signing](#signing)); Play rejects an
+AAB signed with the debug key. To sign (or re-sign) it with your own keystore or
+a YubiKey, pass it to the same signer used for APKs:
+
+```console
+nix run .#sign -- ./tova-release.aab              # local keystore
+nix run .#sign -- --pkcs11 ./tova-release.aab     # YubiKey
+```
+
+To check an AAB locally, use `bundletool` to turn it into APKs:
+
+```console
+bundletool build-apks --bundle=app/build/outputs/bundle/release/app-release.aab \
+  --output=/tmp/tova.apks --mode=universal
+```
 
 > The apps shell out to Gradle outside the Nix sandbox. Nixpkgs no longer provides
 > `buildGradleAndroidApplication`, and a reproducible offline Gradle build would
@@ -153,8 +182,8 @@ keyAlias=...
 keyPassword=...
 ```
 
-Without it, `assembleRelease` falls back to the debug key. That is fine for
-local testing but not for publishing.
+Without it, `assembleRelease` and `bundleRelease` fall back to the debug key. That
+is fine for local testing but not for publishing.
 
 `nix run .#install-release` always re-signs the built APK with your own key
 before installing it, so the debug-key fallback is replaced:
@@ -164,14 +193,17 @@ before installing it, so the debug-key fallback is replaced:
   `APP_KEYSTORE_PASSWORD`), or
 - with a PKCS#11 token such as a YubiKey when `--pkcs11` is passed.
 
-Re-sign an existing APK without installing:
+Re-sign an existing APK or AAB without installing:
 
 ```console
-nix run .#sign -- [--pkcs11] [APK]
+nix run .#sign -- [--pkcs11] [APK|AAB]
 ```
 
 Without an argument it signs `app/build/outputs/apk/release/app-release.apk`.
-The PIN is prompted for and passed to `apksigner` through the environment, so it
+APKs go through `apksigner`; AABs are JARs, so they go through `jarsigner`
+(Play's v1 JAR signature). The kind is inferred from the `.aab` extension, and
+any signature Gradle already put on the bundle is removed before re-signing.
+The PIN is prompted for and passed to the signer through the environment, so it
 never shows up in `ps` or your shell history. `APP_PKCS11_PIN` (e.g. from
 `pass`), `APP_PKCS11_LIB`, `APP_PKCS11_SLOT` and `APP_PKCS11_ALIAS` can be set
 for scripting.
@@ -190,13 +222,14 @@ Then check what the token sees and sign:
 ```console
 nix run .#sign -- --list
 nix run .#sign -- --pkcs11 app/build/outputs/apk/release/app-release.apk
+nix run .#sign -- --pkcs11 app/build/outputs/bundle/release/app-release.aab
 nix run .#install-release -- --pkcs11
 ```
 
-Android accepts RSA 2048/3072/4096 and EC P-256 keys; a P-384/P-521 key cannot
-sign APKs. Use PIN policy `once` (not `always`) because Java's PKCS#11 provider
-cannot re-enter the PIN for every signature. If signing fails with
-`CKR_USER_NOT_LOGGED_IN`, regenerate the key with `--pin-policy once`.
+Android and Play accept RSA 2048/3072/4096 and EC P-256 keys; a P-384/P-521 key
+cannot sign APKs or AABs. Use PIN policy `once` (not `always`) because Java's
+PKCS#11 provider cannot re-enter the PIN for every signature. If signing fails
+with `CKR_USER_NOT_LOGGED_IN`, regenerate the key with `--pin-policy once`.
 
 On NixOS the token needs pcscd (`services.pcscd.enable = true`); the dev shell
 provides `pcsc_scan`, `pkcs11-tool` and `ykman`. If touch policy is `always`,

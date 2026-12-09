@@ -126,9 +126,10 @@
         appId = "dev.serephus.tova";
         activity = "${appId}/.MainActivity";
 
-        # Gradle's APK outputs, relative to the project root.
+        # Gradle's APK/AAB outputs, relative to the project root.
         debugApk = "app/build/outputs/apk/debug/app-debug.apk";
         releaseApk = "app/build/outputs/apk/release/app-release.apk";
+        releaseAab = "app/build/outputs/bundle/release/app-release.aab";
 
         # Keep these in sync with gradle/libs.versions.toml.
         androidComposition =
@@ -234,13 +235,13 @@
             meta.description = description;
           };
 
-        # Build an APK and copy it into the current directory. An optional
+        # Build an APK/AAB and copy it into the current directory. An optional
         # argument overrides the output path.
         mkBuildApp =
           {
             name,
             task,
-            apk,
+            artifact,
             defaultOutput,
             description,
           }:
@@ -260,7 +261,7 @@
                   out=''${1:-${defaultOutput}}
 
                   ${gradle}/bin/gradle --no-daemon ${task}
-                  cp -f ${apk} "$out"
+                  cp -f ${artifact} "$out"
                   chmod u+w "$out"
                   echo "wrote $out ($(du -h "$out" | cut -f1))"
                 '';
@@ -330,10 +331,14 @@
             meta.description = description;
           };
 
-        # Sign (or re-sign) an APK with the user's key: a local keystore, or a
-        # PKCS#11 token such as a YubiKey.
+        # Sign (or re-sign) an APK or an AAB with the user's key: a local
+        # keystore, or a PKCS#11 token such as a YubiKey.
         #
-        # The PIN is prompted for and passed to apksigner through the
+        # APKs are signed with apksigner (v1/v2/v3 signatures); AABs are plain
+        # JARs, so they are signed with jarsigner (the v1 JAR signature Play
+        # expects).
+        #
+        # The PIN is prompted for and passes to the signer through the
         # environment of that one process: it never appears in argv (`ps`) or
         # shell history.
         #
@@ -351,6 +356,7 @@
               pkgs.coreutils
               pkgs.gnused
               pkgs.gnugrep
+              pkgs.zip
             ]
           }:${androidHome sdk}/build-tools/${buildToolsVersion}:$PATH
 
@@ -359,10 +365,12 @@
 
           usage() {
             cat <<'EOF'
-          usage: tova-sign [options] [APK]
+          usage: tova-sign [options] [APK|AAB]
                  (default: ./app/build/outputs/apk/release/app-release.apk)
 
-          Signs (or re-signs) an APK in place.
+          Signs (or re-signs) an APK or an AAB in place. The kind is inferred
+          from the file name: *.aab is signed with jarsigner, anything else
+          with apksigner.
 
           Keystore (default)
             APP_KEYSTORE           default: ~/.android/tova-release.keystore
@@ -395,7 +403,7 @@
                 9c pubkey.pem
               ykman piv certificates generate --subject "CN=... upload" 9c pubkey.pem
             * a P-384/P-521 key cannot sign APKs; Android accepts RSA
-              2048/3072/4096 and EC P-256.
+              2048/3072/4096 and EC P-256. Play accepts the same for AABs.
             * touch policy "always": touch the key once per signature scheme.
             * PIN policy "always" (CKA_ALWAYS_AUTHENTICATE): Java's PKCS#11
               provider cannot re-enter the PIN for every signature, so it fails
@@ -492,7 +500,7 @@
             printf '%s' "$pin"
           }
 
-          apk=""
+          artifact=""
           alias=""
           slot=''${APP_PKCS11_SLOT:-0}
           module=''${APP_PKCS11_LIB:-}
@@ -508,7 +516,7 @@
               --lib) use_token=1; module=''${2:?--lib needs a value}; shift ;;
               -h | --help) usage; exit 0 ;;
               -*) echo "unknown option: $1" >&2; usage >&2; exit 2 ;;
-              *) apk=$1 ;;
+              *) artifact=$1 ;;
             esac
             shift
           done
@@ -535,8 +543,31 @@
             exit 1
           fi
 
-          apk=''${apk:-./app/build/outputs/apk/release/app-release.apk}
-          [[ -f $apk ]] || { echo "no such APK: $apk" >&2; exit 1; }
+          artifact=''${artifact:-./app/build/outputs/apk/release/app-release.apk}
+          [[ -f $artifact ]] || { echo "no such file: $artifact" >&2; exit 1; }
+
+          # Play takes AABs (JARs), devices take APKs. The extension decides
+          # which signer and which verifier are used.
+          is_bundle=0
+          case "$artifact" in
+            *.aab) is_bundle=1 ;;
+          esac
+
+          # Gradle signs the bundle it produces (with the debug key when no
+          # release keystore is configured). jarsigner adds a signature
+          # instead of replacing one, so the old signature files have to go
+          # first; otherwise the result fails verification. zip exits 12 when
+          # there is nothing to remove (an unsigned bundle).
+          if ((is_bundle)); then
+            status=0
+            zip -q -d "$artifact" \
+              'META-INF/*.SF' 'META-INF/*.RSA' 'META-INF/*.DSA' 'META-INF/*.EC' \
+              2>/dev/null || status=$?
+            if ((status != 0 && status != 12)); then
+              echo "could not remove the old signature from $artifact (zip: $status)" >&2
+              exit 1
+            fi
+          fi
 
           if ((use_token)); then
             # Yubico's own module is the one that keeps the PIV login alive
@@ -581,11 +612,12 @@
                 echo "slotListIndex=$slot"
               } >"$config"
 
-              # apksigner instantiates SunPKCS11 through reflection, and the
-              # JDK does not export that package to the unnamed module. Only the
+              # apksigner and jarsigner instantiate SunPKCS11 through
+              # reflection, and the JDK does not export that package: apksigner
+              # runs in the unnamed module, the jar tool in jdk.jartool. Only the
               # launcher's JDK_JAVA_OPTIONS accepts module options (not
               # JAVA_TOOL_OPTIONS).
-              export JDK_JAVA_OPTIONS="''${JDK_JAVA_OPTIONS:-} --add-exports jdk.crypto.cryptoki/sun.security.pkcs11=ALL-UNNAMED"
+              export JDK_JAVA_OPTIONS="''${JDK_JAVA_OPTIONS:-} --add-exports jdk.crypto.cryptoki/sun.security.pkcs11=ALL-UNNAMED --add-exports jdk.crypto.cryptoki/sun.security.pkcs11=jdk.jartool"
 
               if [[ -z ''${pin:-} ]]; then
                 pin=$(read_pin)
@@ -599,19 +631,37 @@
                 unset pin
               fi
 
-              echo "signing $apk (touch the key if it blinks)"
-              # `--provider-class` installs SunPKCS11 in the JCA: without it the
-              # KeyStore hands out a key that no provider can sign with
-              # ("No installed provider supports this key").
-              if output=$(apksigner sign \
-                --ks NONE \
-                --ks-type PKCS11 \
-                --provider-class sun.security.pkcs11.SunPKCS11 \
-                --provider-arg "$config" \
-                --ks-key-alias "$alias" \
-                --ks-pass env:APP_PKCS11_PIN \
-                --key-pass env:APP_PKCS11_PIN \
-                "$apk" 2>&1); then
+              echo "signing $artifact (touch the key if it blinks)"
+              # `--provider-class`/`-providerClass` installs SunPKCS11 in the
+              # JCA: without it the KeyStore hands out a key that no provider
+              # can sign with ("No installed provider supports this key").
+              ok=0
+              if ((is_bundle)); then
+                # An AAB is a JAR: jarsigner writes the v1 JAR signature Play
+                # expects. It infers SHA-256 and RSA/ECDSA from the key.
+                if output=$(jarsigner \
+                  -keystore NONE \
+                  -storetype PKCS11 \
+                  -providerClass sun.security.pkcs11.SunPKCS11 \
+                  -providerArg "$config" \
+                  -storepass:env APP_PKCS11_PIN \
+                  "$artifact" "$alias" 2>&1); then
+                  ok=1
+                fi
+              else
+                if output=$(apksigner sign \
+                  --ks NONE \
+                  --ks-type PKCS11 \
+                  --provider-class sun.security.pkcs11.SunPKCS11 \
+                  --provider-arg "$config" \
+                  --ks-key-alias "$alias" \
+                  --ks-pass env:APP_PKCS11_PIN \
+                  --key-pass env:APP_PKCS11_PIN \
+                  "$artifact" 2>&1); then
+                  ok=1
+                fi
+              fi
+              if ((ok)); then
                 grep -v '^NOTE: Picked up JDK_JAVA_OPTIONS' <<<"$output" >&2 || true
                 signed=1
                 break
@@ -654,14 +704,39 @@
                 -dname "CN=Tova, O=Tova, C=US"
             fi
 
-            apksigner sign \
-              --ks "$keystore" \
-              --ks-pass "pass:$password" \
-              --key-pass "pass:$password" \
-              "$apk"
+            # jarsigner needs the key alias, while apksigner just takes the
+            # only key in the keystore.
+            export APP_KEYSTORE_PASSWORD=$password
+
+            if ((is_bundle)); then
+              alias=$(LC_ALL=C keytool -list -v -keystore "$keystore" \
+                -storepass:env APP_KEYSTORE_PASSWORD 2>/dev/null |
+                sed -n 's/^Alias name: //p' | head -1 || true)
+              if [[ -z $alias ]]; then
+                echo "no private key entry in $keystore" >&2
+                exit 1
+              fi
+              jarsigner \
+                -keystore "$keystore" \
+                -storetype PKCS12 \
+                -storepass:env APP_KEYSTORE_PASSWORD \
+                "$artifact" "$alias"
+            else
+              apksigner sign \
+                --ks "$keystore" \
+                --ks-pass "pass:$password" \
+                --key-pass "pass:$password" \
+                "$artifact"
+            fi
           fi
 
-          apksigner verify --print-certs "$apk" | head -n 3
+          # sed reads all of its input (head would close the pipe and, with
+          # pipefail, make a successful signing look like a failure).
+          if ((is_bundle)); then
+            jarsigner -verify -certs "$artifact" | sed -n '1,4p'
+          else
+            apksigner verify --print-certs "$artifact" | sed -n '1,3p'
+          fi
         '';
 
         apps' =
@@ -669,16 +744,23 @@
             build-debug = mkBuildApp {
               name = "build-debug";
               task = "assembleDebug";
-              apk = debugApk;
+              artifact = debugApk;
               defaultOutput = "tova-debug.apk";
               description = "Build the debug APK and copy it to ./tova-debug.apk";
             };
             build-release = mkBuildApp {
               name = "build-release";
               task = "assembleRelease";
-              apk = releaseApk;
+              artifact = releaseApk;
               defaultOutput = "tova-release.apk";
               description = "Build the release APK and copy it to ./tova-release.apk";
+            };
+            build-bundle = mkBuildApp {
+              name = "build-bundle";
+              task = "bundleRelease";
+              artifact = releaseAab;
+              defaultOutput = "tova-release.aab";
+              description = "Build the release AAB (for Play) and copy it to ./tova-release.aab";
             };
             install-debug = mkInstallApp {
               name = "install-debug";
@@ -698,6 +780,7 @@
             inherit
               build-debug
               build-release
+              build-bundle
               install-debug
               install-release
               ;
@@ -707,12 +790,13 @@
             apk-release = build-release;
             apk = build-debug;
             release = build-release;
+            bundle = build-bundle;
             install = install-debug;
 
             sign = {
               type = "app";
               program = "${sign}/bin/tova-sign";
-              meta.description = "Sign an APK with your keystore or a PKCS#11 token (YubiKey)";
+              meta.description = "Sign an APK or AAB with your keystore or a PKCS#11 token (YubiKey)";
             };
 
             lint = mkGradleApp {
