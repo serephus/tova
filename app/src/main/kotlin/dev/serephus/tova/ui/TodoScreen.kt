@@ -864,36 +864,36 @@ private fun RowContent(
         if (group != null) {
             val progress = groupProgress!!
             Text(
-                text = if (progress.total == 0) {
-                    stringResource(R.string.empty_group)
-                } else {
-                    "${progress.done}/${progress.total}"
-                },
+                text = "${progress.done}/${progress.total}",
                 modifier = Modifier.padding(start = 4.dp, end = 2.dp),
                 style = MaterialTheme.typography.bodySmall,
                 color = if (isDone) colors.primary else colors.onSurfaceVariant,
             )
-            if (group.children.isNotEmpty()) {
-                val rotation by animateFloatAsState(
-                    targetValue = if (expanded) 0f else -90f,
-                    animationSpec = tween(durationMillis = 180),
-                    label = "chevron",
-                )
-                IconButton(
-                    onClick = onToggleFold,
-                    modifier = Modifier.size(30.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.KeyboardArrowDown,
-                        contentDescription = stringResource(
+            val expandable = group.children.isNotEmpty()
+            val rotation by animateFloatAsState(
+                targetValue = if (expandable && expanded) 0f else -90f,
+                animationSpec = tween(durationMillis = 180),
+                label = "chevron",
+            )
+            IconButton(
+                onClick = onToggleFold,
+                enabled = expandable,
+                modifier = Modifier.size(30.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.KeyboardArrowDown,
+                    contentDescription = if (expandable) {
+                        stringResource(
                             if (expanded) R.string.collapse_group else R.string.expand_group,
-                        ),
-                        modifier = Modifier
-                            .size(18.dp)
-                            .rotate(rotation),
-                        tint = colors.onSurfaceVariant.copy(alpha = 0.7f),
-                    )
-                }
+                        )
+                    } else {
+                        null
+                    },
+                    modifier = Modifier
+                        .size(18.dp)
+                        .rotate(rotation),
+                    tint = colors.onSurfaceVariant.copy(alpha = 0.7f),
+                )
             }
         }
 
