@@ -58,6 +58,41 @@ class TodoStateTest {
     }
 
     @Test
+    fun convertToGroup_turnsTaskIntoEmptyGroupAndKeepsSelection() {
+        val state = TodoState(
+            initialItems = listOf(
+                Item.Group(
+                    id = "parent",
+                    title = "Parent",
+                    children = listOf(Item.Task("task", "Groceries")),
+                ),
+            ),
+        )
+
+        state.select("task")
+        state.convertToGroup("task")
+
+        val group = state.items.findItem("task") as Item.Group
+        assertEquals("Groceries", group.title)
+        assertTrue(group.children.isEmpty())
+        assertEquals("task", state.selectedId)
+    }
+
+    @Test
+    fun convertToGroup_leavesExistingGroupsUntouched() {
+        val original = Item.Group(
+            id = "group",
+            title = "Group",
+            children = listOf(Item.Task("task", "Task")),
+        )
+        val state = TodoState(initialItems = listOf(original))
+
+        state.convertToGroup("group")
+
+        assertEquals(listOf(original), state.items)
+    }
+
+    @Test
     fun setTaskDone_movesCompletedTaskToTheEnd() {
         val state = TodoState(
             initialItems = listOf(

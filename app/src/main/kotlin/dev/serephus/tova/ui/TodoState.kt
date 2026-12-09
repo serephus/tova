@@ -148,6 +148,15 @@ class TodoState(
         persist()
     }
 
+    /** Turns a task into an empty group while keeping its id, title and selection. */
+    fun convertToGroup(id: String) {
+        val task = items.findItem(id) as? Item.Task ?: return
+        items = items.mapItem(id) {
+            Item.Group(id = task.id, title = task.title)
+        }
+        persist()
+    }
+
     /** Swipe completion and accessibility actions for a single task. */
     fun setTaskDone(id: String, done: Boolean) {
         var changed = false

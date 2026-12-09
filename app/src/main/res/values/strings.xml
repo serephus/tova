@@ -18,7 +18,8 @@
     <string name="select_items">Select items</string>
 
     <string name="rename">Rename</string>
-    <string name="save">Save</string>
+    <string name="renaming">Renaming “%1$s”</string>
+    <string name="convert_to_group">Convert to group</string>
     <string name="cancel">Cancel</string>
     <string name="delete">Delete</string>
     <string name="delete_selection_title">Delete selection?</string>
