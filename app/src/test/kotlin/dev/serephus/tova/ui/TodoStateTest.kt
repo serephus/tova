@@ -13,6 +13,32 @@ import org.junit.Test
 class TodoStateTest {
 
     @Test
+    fun groupsStartFoldedIncludingNestedGroups() {
+        val state = TodoState(
+            initialItems = listOf(
+                Item.Group(
+                    id = "group",
+                    title = "Group",
+                    children = listOf(
+                        Item.Task("task", "Task"),
+                        Item.Group(
+                            id = "nested",
+                            title = "Nested",
+                            children = listOf(Item.Task("child", "Child")),
+                        ),
+                    ),
+                ),
+                Item.Task("top", "Top"),
+            ),
+        )
+
+        assertEquals(setOf("group", "nested"), state.collapsed)
+        assertFalse(state.isExpanded("group"))
+        assertFalse(state.isExpanded("nested"))
+        assertTrue(state.isExpanded("top"))
+    }
+
+    @Test
     fun addToSelectedTask_promotesItToAGroup() {
         val state = TodoState(
             initialItems = listOf(Item.Task("task", "Groceries")),

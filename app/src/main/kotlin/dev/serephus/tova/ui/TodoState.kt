@@ -9,6 +9,7 @@ import dev.serephus.tova.model.DropTarget
 import dev.serephus.tova.model.Item
 import dev.serephus.tova.model.descendantIds
 import dev.serephus.tova.model.findItem
+import dev.serephus.tova.model.groupIds
 import dev.serephus.tova.model.mapItem
 import dev.serephus.tova.model.moveItem
 import dev.serephus.tova.model.moveItemToEnd
@@ -28,7 +29,8 @@ class TodoState(
     var items by mutableStateOf(initialItems)
         private set
 
-    var collapsed by mutableStateOf<Set<String>>(emptySet())
+    /** Groups start folded, so the first launch shows only top-level entries. */
+    var collapsed by mutableStateOf(initialItems.groupIds())
         private set
 
     /** The row whose group/task will receive the next added task. */
