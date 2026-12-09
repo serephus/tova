@@ -110,6 +110,16 @@ fun Item.descendantIds(): Set<String> = when (this) {
     }
 }
 
+/** Every group id in the tree, including the receiver's groups. */
+fun List<Item>.groupIds(): Set<String> = buildSet {
+    for (item in this@groupIds) {
+        if (item is Item.Group) {
+            add(item.id)
+            addAll(item.children.groupIds())
+        }
+    }
+}
+
 /** Depth-first list of items whose parent chain is not collapsed. */
 fun List<Item>.flattenVisible(
     collapsed: Set<String>,
