@@ -248,6 +248,23 @@ fun List<Item>.insertItem(
 }
 
 /**
+ * Moves the item with [id] to the end of its siblings. In the reversed list
+ * the end of the data order is the visual top, so a completed task ends up
+ * above its still-open siblings.
+ */
+fun List<Item>.moveItemToEnd(id: String): List<Item> {
+    val item = findItem(id) ?: return this
+    val location = locateItem(id) ?: return this
+    val siblings = if (location.parentId == null) {
+        this
+    } else {
+        (findItem(location.parentId) as? Item.Group)?.children ?: return this
+    }
+    if (location.index == siblings.lastIndex) return this
+    return removeItem(id).insertItem(location.parentId, siblings.lastIndex, item)
+}
+
+/**
  * Moves [draggedId] relative to [target], returning a new tree, or `null` when
  * the move is invalid or would not change anything. Groups cannot be moved
  * inside themselves or their own descendants.

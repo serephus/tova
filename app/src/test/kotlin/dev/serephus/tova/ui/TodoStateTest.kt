@@ -53,8 +53,61 @@ class TodoStateTest {
 
         val id = state.addTask("New")
 
-        assertEquals(listOf("existing", id), state.items.map { it.id })
+        assertEquals(listOf(id, "existing"), state.items.map { it.id })
         assertNull(state.selectedId)
+    }
+
+    @Test
+    fun setTaskDone_movesCompletedTaskToTheEnd() {
+        val state = TodoState(
+            initialItems = listOf(
+                Item.Task("a", "A"),
+                Item.Task("b", "B"),
+                Item.Task("c", "C"),
+            ),
+        )
+
+        state.setTaskDone("a", true)
+
+        assertEquals(listOf("b", "c", "a"), state.items.map { it.id })
+    }
+
+    @Test
+    fun setTaskDone_movesCompletedTaskToTheEndOfItsGroup() {
+        val state = TodoState(
+            initialItems = listOf(
+                Item.Group(
+                    id = "group",
+                    title = "Group",
+                    children = listOf(
+                        Item.Task("a", "A"),
+                        Item.Task("b", "B"),
+                    ),
+                ),
+            ),
+        )
+
+        state.setTaskDone("a", true)
+
+        val group = state.items.single() as Item.Group
+        assertEquals(listOf("b", "a"), group.children.map { it.id })
+    }
+
+    @Test
+    fun batchSetDone_movesCompletedItemsToTheEnd() {
+        val state = TodoState(
+            initialItems = listOf(
+                Item.Task("a", "A"),
+                Item.Task("b", "B"),
+                Item.Task("c", "C"),
+            ),
+        )
+
+        state.enterSectionMode("a")
+        state.toggleSectionSelection("b")
+        state.batchSetDone(true)
+
+        assertEquals(listOf("c", "a", "b"), state.items.map { it.id })
     }
 
     @Test
