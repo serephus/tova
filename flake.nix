@@ -739,6 +739,206 @@
           fi
         '';
 
+        # Build, sign (YubiKey with --pkcs11) and upload an AAB to Google Play
+        # in one go. The Play Developer API authenticates with a service-account
+        # JSON key; see the README for the one-time setup.
+        publish = pkgs.writeShellApplication {
+          name = "tova-publish";
+          runtimeInputs = [
+            jdk
+            gradle
+            pkgs.curl
+            pkgs.jq
+            pkgs.openssl
+            pkgs.coreutils
+          ];
+          text = ''
+            api=https://androidpublisher.googleapis.com/androidpublisher/v3
+            upload_api=https://androidpublisher.googleapis.com/upload/androidpublisher/v3
+
+            usage() {
+              cat <<'EOF'
+            usage: tova-publish [options] [AAB]
+
+            Builds the release AAB, signs it (YubiKey with --pkcs11) and uploads
+            it to Google Play. Without an AAB argument it runs bundleRelease
+            first; the default artifact is
+            app/build/outputs/bundle/release/app-release.aab.
+
+            Options:
+              --track NAME          internal (default), alpha, beta, production
+              --status STATE        completed (default), draft, inProgress, halted
+              --fraction N          user fraction, for --status inProgress
+              --release-name NAME   release name shown in the Play Console
+              --service-account F   Play service-account JSON, default
+                                    ~/.config/tova/play-service-account.json
+                                    (or PLAY_SERVICE_ACCOUNT)
+              --package ID          application id, default ${appId}
+              --no-build            use the existing AAB
+
+            Signer options are passed to tova-sign:
+              --pkcs11 --alias NAME --slot N --lib PATH
+
+            The service account must be invited in the Play Console with
+            release permissions, and the app must already exist there.
+            EOF
+            }
+
+            track=internal
+            status=completed
+            fraction=""
+            release_name=""
+            package="${appId}"
+            service_account=''${PLAY_SERVICE_ACCOUNT:-$HOME/.config/tova/play-service-account.json}
+            artifact=""
+            build=1
+            sign_args=()
+
+            while (($#)); do
+              case "$1" in
+                --track) track=''${2:?--track needs a value}; shift ;;
+                --status) status=''${2:?--status needs a value}; shift ;;
+                --fraction) fraction=''${2:?--fraction needs a value}; shift ;;
+                --release-name) release_name=''${2:?--release-name needs a value}; shift ;;
+                --service-account) service_account=''${2:?--service-account needs a value}; shift ;;
+                --package) package=''${2:?--package needs a value}; shift ;;
+                --no-build) build=0 ;;
+                --pkcs11) sign_args+=(--pkcs11) ;;
+                --alias | --slot | --lib)
+                  sign_args+=("$1" "''${2:?$1 needs a value}")
+                  shift
+                  ;;
+                -h | --help) usage; exit 0 ;;
+                -*) echo "unknown option: $1" >&2; usage >&2; exit 2 ;;
+                *) artifact=$1 ;;
+              esac
+              shift
+            done
+
+            case $status in
+              draft | completed | inProgress | halted) ;;
+              *) echo "invalid --status: $status" >&2; exit 2 ;;
+            esac
+            if [[ -n $fraction && $status != inProgress ]]; then
+              echo "--fraction only applies to --status inProgress" >&2
+              exit 2
+            fi
+            if [[ ! -f $service_account ]]; then
+              echo "service-account JSON not found: $service_account" >&2
+              echo "create one in Google Cloud, enable the Google Play Android" >&2
+              echo "Developer API, invite it in the Play Console, then save the" >&2
+              echo "JSON there or point --service-account at it (see README)" >&2
+              exit 1
+            fi
+
+            ${projectPreamble}
+
+            if ((build)); then
+              ${gradle}/bin/gradle --no-daemon bundleRelease
+            fi
+
+            aab=''${artifact:-app/build/outputs/bundle/release/app-release.aab}
+            [[ -f $aab ]] || { echo "no such AAB: $aab" >&2; exit 1; }
+
+            ${sign}/bin/tova-sign "''${sign_args[@]}" "$aab"
+
+            client_email=$(jq -er .client_email "$service_account")
+            keyfile=$(mktemp)
+            assertion=$(mktemp)
+            response=$(mktemp)
+            chmod 600 "$keyfile" "$assertion"
+            jq -er .private_key "$service_account" >"$keyfile"
+
+            edit=""
+            token=""
+            cleanup() {
+              rm -f "$keyfile" "$assertion" "$response"
+              if [[ -n $edit && -n $token ]]; then
+                curl -sS -X DELETE \
+                  "$api/applications/$package/edits/$edit" \
+                  --connect-timeout 5 --max-time 10 \
+                  -H "Authorization: Bearer $token" >/dev/null 2>&1 || true
+              fi
+            }
+            trap cleanup EXIT
+
+            # Service-account credentials: a JWT assertion signed with the
+            # JSON's private key, exchanged for an OAuth2 access token.
+            now=$(date +%s)
+            base64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
+            header=$(printf '%s' '{"alg":"RS256","typ":"JWT"}' | base64url)
+            claims=$(jq -nc \
+              --arg iss "$client_email" \
+              --arg scope https://www.googleapis.com/auth/androidpublisher \
+              --arg aud https://oauth2.googleapis.com/token \
+              --argjson iat "$now" --argjson exp "$((now + 3600))" \
+              '{iss: $iss, scope: $scope, aud: $aud, iat: $iat, exp: $exp}' |
+              base64url)
+            signature=$(printf '%s.%s' "$header" "$claims" |
+              openssl dgst -sha256 -sign "$keyfile" | base64url)
+            printf '%s.%s.%s' "$header" "$claims" "$signature" >"$assertion"
+
+            token_response=$(curl -sS --connect-timeout 10 --max-time 60 \
+              https://oauth2.googleapis.com/token \
+              --data-urlencode 'grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer' \
+              --data-urlencode "assertion@$assertion") || {
+              echo "could not reach the Google OAuth token endpoint" >&2
+              exit 1
+            }
+            if ! token=$(jq -er .access_token <<<"$token_response" 2>/dev/null); then
+              echo "Google OAuth rejected the service account:" >&2
+              jq -r '.error_description // .error // .' <<<"$token_response" >&2 ||
+                printf '%s\n' "$token_response" >&2
+              exit 1
+            fi
+
+            call() {
+              local method=$1 url=$2 code
+              shift 2
+              code=$(curl -sS -o "$response" -w '%{http_code}' -X "$method" "$url" \
+                --connect-timeout 10 --max-time 300 \
+                -H "Authorization: Bearer $token" "$@") || {
+                echo "request failed: $method $url" >&2
+                exit 1
+              }
+              if [[ $code != 2* ]]; then
+                echo "Google Play API error (HTTP $code):" >&2
+                if ! jq -er '.error.message' "$response" 2>/dev/null >&2; then
+                  cat "$response" >&2
+                fi
+                exit 1
+              fi
+              cat "$response"
+            }
+
+            edit=$(call POST "$api/applications/$package/edits" \
+              -H 'Content-Type: application/json' -d '{}' | jq -er .id)
+
+            echo "uploading $aab to $package ($track, $status)"
+            uploaded=$(call POST \
+              "$upload_api/applications/$package/edits/$edit/bundles?uploadType=media&ackBundle=true" \
+              -H 'Content-Type: application/octet-stream' --data-binary @"$aab")
+            version_code=$(jq -er .versionCode <<<"$uploaded")
+            echo "uploaded versionCode $version_code"
+
+            release=$(jq -nc \
+              --arg name "$release_name" \
+              --arg status "$status" \
+              --arg code "$version_code" \
+              --arg fraction "$fraction" \
+              '{releases: [({versionCodes: [$code], status: $status}
+                + (if $name == "" then {} else {name: $name} end)
+                + (if $fraction == "" then {} else {userFraction: ($fraction | tonumber)} end))]}')
+            call PUT "$api/applications/$package/edits/$edit/tracks/$track" \
+              -H 'Content-Type: application/json' -d "$release" >/dev/null
+            call POST "$api/applications/$package/edits/$edit:commit" \
+              -H 'Content-Type: application/json' -d '{}' >/dev/null
+            edit=""
+
+            echo "released versionCode $version_code to $track ($status)"
+          '';
+        };
+
         apps' =
           let
             build-debug = mkBuildApp {
@@ -797,6 +997,12 @@
               type = "app";
               program = "${sign}/bin/tova-sign";
               meta.description = "Sign an APK or AAB with your keystore or a PKCS#11 token (YubiKey)";
+            };
+
+            publish = {
+              type = "app";
+              program = "${publish}/bin/tova-publish";
+              meta.description = "Build, sign (YubiKey with --pkcs11) and upload the AAB to Google Play";
             };
 
             lint = mkGradleApp {
