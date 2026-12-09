@@ -119,9 +119,9 @@
         lib = pkgs.lib;
 
         jdk = pkgs.jdk21;
-        gradle = pkgs.gradle_8;
+        gradle = pkgs.gradle_9;
 
-        buildToolsVersion = "36.0.0";
+        buildToolsVersion = "37.0.0";
 
         appId = "dev.serephus.tova";
         activity = "${appId}/.MainActivity";
@@ -135,7 +135,7 @@
           extra:
           pkgs.androidenv.composeAndroidPackages (
             {
-              platformVersions = [ "36" ];
+              platformVersions = [ "37.1" ];
               buildToolsVersions = [ buildToolsVersion ];
               includeCmake = false;
               includeNDK = false;
