@@ -11,6 +11,7 @@ import dev.serephus.tova.model.descendantIds
 import dev.serephus.tova.model.findItem
 import dev.serephus.tova.model.mapItem
 import dev.serephus.tova.model.moveItem
+import dev.serephus.tova.model.moveItemToEnd
 import dev.serephus.tova.model.updateSelected
 import dev.serephus.tova.model.withDone
 import java.util.UUID
@@ -109,7 +110,7 @@ class TodoState(
         val newTask = Item.Task(id = UUID.randomUUID().toString(), title = clean)
         val targetId = selectedId?.takeIf { items.findItem(it) != null }
         if (targetId == null) {
-            items = items + newTask
+            items = listOf(newTask) + items
             selectedId = null
         } else {
             val target = items.findItem(targetId)
@@ -126,7 +127,7 @@ class TodoState(
                     target.copy(children = listOf(newTask) + target.children)
                 }
 
-                null -> items + newTask
+                null -> listOf(newTask) + items
             }
             expand(targetId)
         }
@@ -158,13 +159,22 @@ class TodoState(
                 item
             }
         }
+        if (changed && done) {
+            items = items.moveItemToEnd(id)
+        }
         if (changed) persist()
     }
 
     /** Complete or reopen every selected item; groups cascade to their tasks. */
     fun batchSetDone(done: Boolean) {
         if (sectionSelection.isEmpty()) return
-        items = items.updateSelected(sectionSelection) { it.withDone(done) }
+        val selected = sectionSelection
+        items = items.updateSelected(selected) { it.withDone(done) }
+        if (done) {
+            for (id in selected) {
+                items = items.moveItemToEnd(id)
+            }
+        }
         exitSectionMode()
         persist()
     }
