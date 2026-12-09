@@ -84,7 +84,8 @@ nix run .#build-bundle               # bundleRelease, copy to ./tova-release.aab
 nix run .#install-debug              # build, install, launch on the connected phone
 nix run .#install-release            # build, re-sign, install, launch (see Signing)
 nix run .#install-release -- --pkcs11  # ... re-signed with a YubiKey
-nix run .#sign -- --pkcs11           # re-sign an APK with a YubiKey
+nix run .#sign -- --pkcs11           # re-sign an APK or AAB with a YubiKey
+nix run .#publish -- --pkcs11        # build, sign and upload the AAB to Play
 nix run .#lint                       # lintDebug
 nix run .#test                       # testDebugUnitTest
 nix run .#clean
@@ -126,6 +127,43 @@ bundletool build-apks --bundle=app/build/outputs/bundle/release/app-release.aab 
 > The apps shell out to Gradle outside the Nix sandbox. Nixpkgs no longer provides
 > `buildGradleAndroidApplication`, and a reproducible offline Gradle build would
 > require vendoring every Maven artifact.
+
+## Publishing to Google Play
+
+`nix run .#publish` builds the bundle, signs it with your key and uploads it
+through the Play Developer API, so the YubiKey never leaves your machine and no
+signing key is needed in CI:
+
+```console
+nix run .#publish -- --pkcs11                          # internal, completed
+nix run .#publish -- --pkcs11 --status draft           # park it as a draft
+nix run .#publish -- --pkcs11 --track production \
+  --status inProgress --fraction 0.1 --release-name 1.2.0
+nix run .#publish -- --pkcs11 --no-build ./tova-release.aab
+```
+
+It runs `bundleRelease`, re-signs the AAB (removing Gradle's debug signature),
+uploads it and updates the chosen track. The `versionCode` is taken from the
+upload response, so remember to bump it in `app/build.gradle.kts` for every
+release — the API rejects duplicates.
+
+Options: `--track` (`internal` default, `alpha`, `beta`, `production`),
+`--status` (`completed` default, `draft`, `inProgress`, `halted`), `--fraction`,
+`--release-name`, `--package`, `--no-build`, plus the signer flags `--pkcs11`,
+`--alias`, `--slot`, `--lib`.
+
+### One-time setup
+
+1. In a Google Cloud project, enable the **Google Play Android Developer API**.
+2. Create a **service account** and a JSON key for it.
+3. In the Play Console, go to **Users and permissions**, invite the service
+   account's email and grant release permissions (admin, or "Release to testing
+   tracks" plus "Release apps to production"). Permissions can take a while to
+   propagate.
+4. Save the JSON key as `~/.config/tova/play-service-account.json` with mode
+   `600`, or point `PLAY_SERVICE_ACCOUNT` / `--service-account` at it.
+5. The app must already exist in the Play Console — the API cannot create a new
+   app, so the first AAB has to be uploaded manually once.
 
 ## NixOS notes
 
