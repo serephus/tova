@@ -87,6 +87,15 @@ class ItemTreeTest {
     }
 
     @Test
+    fun ancestorGroupIds_areNearestFirst() {
+        assertEquals(listOf("errands", "home"), sample.ancestorGroupIds("shop"))
+        assertEquals(listOf("home"), sample.ancestorGroupIds("errands"))
+        assertEquals(listOf("home"), sample.ancestorGroupIds("dishes"))
+        assertTrue(sample.ancestorGroupIds("read").isEmpty())
+        assertTrue(sample.ancestorGroupIds("missing").isEmpty())
+    }
+
+    @Test
     fun blockEdges_keepNestedGroupsInsideTheTopLevelSurface() {
         val display = sample.flattenBottomToTop(collapsed = emptySet())
         val edges = display.blockEdges()

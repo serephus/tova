@@ -7,6 +7,7 @@ import androidx.compose.runtime.setValue
 import dev.serephus.tova.data.TaskStore
 import dev.serephus.tova.model.DropTarget
 import dev.serephus.tova.model.Item
+import dev.serephus.tova.model.ancestorGroupIds
 import dev.serephus.tova.model.descendantIds
 import dev.serephus.tova.model.findItem
 import dev.serephus.tova.model.groupIds
@@ -161,6 +162,7 @@ class TodoState(
 
     /** Swipe completion and accessibility actions for a single task. */
     fun setTaskDone(id: String, done: Boolean) {
+        val ancestorIds = if (done) items.ancestorGroupIds(id) else emptyList()
         var changed = false
         items = items.mapItem(id) { item ->
             if (item is Item.Task && item.done != done) {
@@ -170,24 +172,45 @@ class TodoState(
                 item
             }
         }
-        if (changed && done) {
-            items = items.moveItemToEnd(id)
+        if (changed) {
+            if (done) {
+                items = items.moveItemToEnd(id)
+                moveCompletedGroupsToEnd(ancestorIds)
+            }
+            persist()
         }
-        if (changed) persist()
     }
 
     /** Complete or reopen every selected item; groups cascade to their tasks. */
     fun batchSetDone(done: Boolean) {
         if (sectionSelection.isEmpty()) return
         val selected = sectionSelection
+        val ancestorIds = if (done) {
+            selected.flatMap { items.ancestorGroupIds(it) }.distinct()
+        } else {
+            emptyList()
+        }
         items = items.updateSelected(selected) { it.withDone(done) }
         if (done) {
             for (id in selected) {
-                items = items.moveItemToEnd(id)
+                if (items.findItem(id)?.done == true) {
+                    items = items.moveItemToEnd(id)
+                }
             }
+            moveCompletedGroupsToEnd(ancestorIds)
         }
         exitSectionMode()
         persist()
+    }
+
+    /** Moves groups that just became complete to the end of their siblings. */
+    private fun moveCompletedGroupsToEnd(groupIds: List<String>) {
+        for (groupId in groupIds) {
+            val group = items.findItem(groupId) as? Item.Group ?: continue
+            if (group.done) {
+                items = items.moveItemToEnd(groupId)
+            }
+        }
     }
 
     fun deleteItems(ids: Set<String>) {

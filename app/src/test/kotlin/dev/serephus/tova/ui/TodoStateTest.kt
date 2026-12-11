@@ -155,6 +155,141 @@ class TodoStateTest {
     }
 
     @Test
+    fun setTaskDone_movesCompletedGroupToEndOfRoot() {
+        val state = TodoState(
+            initialItems = listOf(
+                Item.Group(
+                    id = "group",
+                    title = "Group",
+                    children = listOf(Item.Task("task", "Task")),
+                ),
+                Item.Task("other", "Other"),
+            ),
+        )
+
+        state.setTaskDone("task", true)
+
+        assertEquals(listOf("other", "group"), state.items.map { it.id })
+        assertTrue((state.items.findItem("group") as Item.Group).done)
+    }
+
+    @Test
+    fun setTaskDone_movesNestedCompletedGroupWithoutMovingIncompleteParent() {
+        val state = TodoState(
+            initialItems = listOf(
+                Item.Group(
+                    id = "outer",
+                    title = "Outer",
+                    children = listOf(
+                        Item.Group(
+                            id = "inner",
+                            title = "Inner",
+                            children = listOf(Item.Task("task", "Task")),
+                        ),
+                        Item.Task("open", "Open"),
+                    ),
+                ),
+                Item.Task("other", "Other"),
+            ),
+        )
+
+        state.setTaskDone("task", true)
+
+        assertEquals(listOf("outer", "other"), state.items.map { it.id })
+        val outer = state.items.findItem("outer") as Item.Group
+        assertFalse(outer.done)
+        assertEquals(listOf("open", "inner"), outer.children.map { it.id })
+        assertTrue((outer.children.find { it.id == "inner" } as Item.Group).done)
+    }
+
+    @Test
+    fun setTaskDone_movesCompletedAncestorGroupsOutermostLast() {
+        val state = TodoState(
+            initialItems = listOf(
+                Item.Group(
+                    id = "outer",
+                    title = "Outer",
+                    children = listOf(
+                        Item.Group(
+                            id = "inner",
+                            title = "Inner",
+                            children = listOf(Item.Task("task", "Task")),
+                        ),
+                    ),
+                ),
+                Item.Task("other", "Other"),
+            ),
+        )
+
+        state.setTaskDone("task", true)
+
+        assertEquals(listOf("other", "outer"), state.items.map { it.id })
+        val outer = state.items.findItem("outer") as Item.Group
+        assertTrue(outer.done)
+        assertTrue((outer.children.single() as Item.Group).done)
+    }
+
+    @Test
+    fun setTaskDone_doesNotMoveIncompleteGroup() {
+        val state = TodoState(
+            initialItems = listOf(
+                Item.Group(
+                    id = "group",
+                    title = "Group",
+                    children = listOf(
+                        Item.Task("a", "A"),
+                        Item.Task("b", "B"),
+                    ),
+                ),
+                Item.Task("other", "Other"),
+            ),
+        )
+
+        state.setTaskDone("a", true)
+
+        assertEquals(listOf("group", "other"), state.items.map { it.id })
+        assertFalse((state.items.findItem("group") as Item.Group).done)
+    }
+
+    @Test
+    fun batchSetDone_movesAncestorGroupCompletedByTaskSelection() {
+        val state = TodoState(
+            initialItems = listOf(
+                Item.Group(
+                    id = "group",
+                    title = "Group",
+                    children = listOf(
+                        Item.Task("open", "Open"),
+                        Item.Task("done", "Done", done = true),
+                    ),
+                ),
+                Item.Task("other", "Other"),
+            ),
+        )
+
+        state.enterSectionMode("open")
+        state.batchSetDone(true)
+
+        assertEquals(listOf("other", "group"), state.items.map { it.id })
+        assertTrue((state.items.findItem("group") as Item.Group).done)
+    }
+
+    @Test
+    fun batchSetDone_doesNotMoveAnEmptyGroup() {
+        val state = TodoState(
+            initialItems = listOf(
+                Item.Group("empty", "Empty"),
+                Item.Task("other", "Other"),
+            ),
+        )
+
+        state.enterSectionMode("empty")
+        state.batchSetDone(true)
+
+        assertEquals(listOf("empty", "other"), state.items.map { it.id })
+    }
+
+    @Test
     fun batchSetDone_movesCompletedItemsToTheEnd() {
         val state = TodoState(
             initialItems = listOf(
