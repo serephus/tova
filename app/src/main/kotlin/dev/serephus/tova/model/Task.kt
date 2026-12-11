@@ -93,6 +93,23 @@ fun List<Item>.findItem(id: String): Item? {
     return null
 }
 
+/**
+ * IDs of the groups containing [id], nearest parent first, then its ancestors.
+ * The item itself is not included.
+ */
+fun List<Item>.ancestorGroupIds(id: String): List<String> {
+    fun find(items: List<Item>, targetId: String): List<String>? {
+        for (item in items) {
+            if (item.id == targetId) return emptyList()
+            if (item is Item.Group) {
+                find(item.children, targetId)?.let { return it + item.id }
+            }
+        }
+        return null
+    }
+    return find(this, id).orEmpty()
+}
+
 /** Returns this item with every leaf task set to [done]. */
 fun Item.withDone(done: Boolean): Item = when (this) {
     is Item.Task -> copy(done = done)
